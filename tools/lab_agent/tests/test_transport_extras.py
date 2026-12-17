@@ -158,12 +158,14 @@ class SerialIoTests(unittest.TestCase):
             transport.open()
         return transport, handle
 
-    def test_read_bytes_restores_the_per_call_timeout(self) -> None:
+    def test_read_bytes_keeps_explicit_timeout_until_default_read(self) -> None:
         handle = FakeSerialHandle()
         handle.read_return = b"abc"
         transport, handle = self.opened(handle, read_timeout=0.05)
 
         self.assertEqual(b"abc", transport.read_bytes(0.2))
+        self.assertEqual(0.2, handle.timeout)
+        self.assertEqual(b"abc", transport.read_bytes())
         self.assertEqual(0.05, handle.timeout)
 
     def test_read_keeps_its_text_contract(self) -> None:

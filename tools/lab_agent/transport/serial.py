@@ -242,22 +242,32 @@ class SerialTransport:
     # -- io ------------------------------------------------------------------
 
     def read_bytes(self, timeout: Optional[float] = None) -> bytes:
-        """Read whatever is available within ``timeout``; may return ``b""``."""
+        """Read whatever is available within ``timeout``; may return ``b""``.
+
+        An explicit ``timeout`` stays active on the port until a subsequent
+        call requests a different value; passing ``None`` uses and restores
+        ``read_timeout``.
+        """
         handle = self._require_open()
-        if timeout is not None and timeout != self.read_timeout:
-            handle.timeout = timeout
+        wanted = self.read_timeout if timeout is None else timeout
+        # pyserial reconfigures the port on every assignment to ``timeout``, and
+        # bytes that arrive during a reconfiguration are lost or corrupted. Write
+        # it only when it changes and leave it in place so a caller polling with
+        # one timeout never reconfigures the port.
         try:
+            if handle.timeout != wanted:
+                handle.timeout = wanted
             data = handle.read(4096)
         except Exception as exc:
             raise TransportError(f'Read from "{self.port}" failed: {exc}') from exc
-        finally:
-            if timeout is not None and timeout != self.read_timeout:
-                handle.timeout = self.read_timeout
 
         return data or b""
 
     def read(self, timeout: Optional[float] = None) -> str:
-        """Read whatever is available within ``timeout``; may return ``""``."""
+        """Read whatever is available within ``timeout``; may return ``""``.
+
+        Timeout persistence matches :meth:`read_bytes`.
+        """
         data = self.read_bytes(timeout)
         if not data:
             return ""

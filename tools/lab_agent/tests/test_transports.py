@@ -474,6 +474,109 @@ class TestSerialDtrRtsGuard(LabTestCase):
         self.assertEqual(applied[0][2][2] & 0x0400, 0)
 
 
+class TestSerialRead(LabTestCase):
+    """pyserial reconfigures the port on every assignment to ``timeout``."""
+
+    def _open_with_fake_serial(self, read_timeout: float = 0.05):
+        import sys
+        import types
+
+        writes = []
+
+        class FakePySerial:
+            def __init__(self, **kwargs):
+                self._timeout = kwargs.get("timeout")
+                self.port = None
+
+            @property
+            def timeout(self):
+                return self._timeout
+
+            @timeout.setter
+            def timeout(self, value):
+                self._timeout = value
+                writes.append(value)
+
+            def open(self):
+                pass
+
+            def reset_input_buffer(self):
+                pass
+
+            def reset_output_buffer(self):
+                pass
+
+            def read(self, _size):
+                return b""
+
+        created = []
+
+        def factory(**kwargs):
+            handle = FakePySerial(**kwargs)
+            created.append(handle)
+            return handle
+
+        fake_mod = types.ModuleType("serial")
+        fake_mod.Serial = factory
+        with mock.patch.dict(sys.modules, {"serial": fake_mod}):
+            transport = SerialTransport("fake", read_timeout=read_timeout)
+            transport.open()
+        return transport, created[0], writes
+
+    def test_polling_with_default_timeout_does_not_rewrite_timeout(self):
+        transport, port, writes = self._open_with_fake_serial(read_timeout=0.05)
+
+        for _ in range(5):
+            transport.read()
+            transport.read(0.05)
+
+        self.assertEqual(writes, [])
+        self.assertEqual(port.timeout, 0.05)
+
+    def test_polling_with_one_timeout_writes_it_once(self):
+        transport, port, writes = self._open_with_fake_serial(read_timeout=0.05)
+
+        for _ in range(20):
+            transport.read(0.2)
+
+        self.assertEqual(writes, [0.2])
+        self.assertEqual(port.timeout, 0.2)
+
+    def test_default_read_restores_read_timeout_once(self):
+        transport, port, writes = self._open_with_fake_serial(read_timeout=0.05)
+
+        transport.read(0.2)
+        for _ in range(5):
+            transport.read()
+
+        self.assertEqual(writes, [0.2, 0.05])
+        self.assertEqual(port.timeout, 0.05)
+
+    def test_zero_timeout_is_applied_and_restored_on_default_read(self):
+        transport, port, writes = self._open_with_fake_serial(read_timeout=0.05)
+
+        transport.read(0.0)
+        transport.read(0.0)
+        transport.read()
+
+        self.assertEqual(writes, [0.0, 0.05])
+        self.assertEqual(port.timeout, 0.05)
+
+    def test_timeout_write_failure_raises_transport_error(self):
+        transport, port, _writes = self._open_with_fake_serial(read_timeout=0.05)
+
+        def fail(_self, _value):
+            raise OSError("port disconnected")
+
+        with mock.patch.object(
+            type(port), "timeout", property(lambda s: s._timeout, fail)
+        ):
+            with self.assertRaises(TransportError) as caught:
+                transport.read(0.2)
+
+        self.assertIn("port disconnected", str(caught.exception))
+
+
 class TestSftoolFlashAndReset(LabTestCase):
     def test_flash_honors_verify_from_param_and_explicit_override(self):
         build_dir = self.mkdir("build_sf")
